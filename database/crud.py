@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -189,6 +189,13 @@ async def revoke_link(session: AsyncSession, link_id: int) -> None:
     await session.execute(
         update(InviteLink).where(InviteLink.id == link_id).values(is_revoked=True)
     )
+    await session.commit()
+
+
+async def delete_link_from_db(session: AsyncSession, link_id: int) -> None:
+    """Полностью удаляет ссылку и связанные с ней записи вступлений."""
+    await session.execute(delete(Subscriber).where(Subscriber.invite_link_id == link_id))
+    await session.execute(delete(InviteLink).where(InviteLink.id == link_id))
     await session.commit()
 
 

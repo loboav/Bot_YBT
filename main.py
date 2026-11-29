@@ -6,7 +6,9 @@ import logging
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import BotCommand, ErrorEvent
 
 from bot.handlers import (
     admin_menu_router,
@@ -29,6 +31,12 @@ async def on_startup(bot: Bot) -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     logger.info("БД инициализирована")
+
+    # Устанавливаем команды для синей кнопки «Меню» в Telegram
+    await bot.set_my_commands([
+        BotCommand(command="start", description="Главное меню / Кабинет"),
+        BotCommand(command="stats", description="Мои ссылки и статистика"),
+    ])
 
     # Проверяем права бота в целевом канале
     try:
@@ -70,6 +78,14 @@ async def main() -> None:
     dp.include_router(worker_cabinet_router)
 
     dp.startup.register(on_startup)
+
+    @dp.error()
+    async def on_error(event: ErrorEvent):
+        if isinstance(event.exception, TelegramBadRequest) and "query is too old" in str(event.exception):
+            logger.warning("Пропущен устаревший callback_query")
+            return True
+        logger.exception("Необработанная ошибка: %s", event.exception)
+        return False
 
     logger.info("Бот запускается...")
     await dp.start_polling(

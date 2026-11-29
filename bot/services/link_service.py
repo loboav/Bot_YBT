@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
-from typing import List
+import re
+from typing import List, Optional, Tuple
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
@@ -108,41 +110,86 @@ async def create_link_for_worker(
     return link
 
 
-async def batch_create_links(
-    bot: Bot,
-    session,
-    username_list: List[str],
-    tag: str = "Марафон",
-) -> List[tuple[str, str | None, str | None]]:
+def parse_worker_input(raw: str) -> Tuple[str, Optional[str], Optional[int], str]:
     """
-    Массовое создание ссылок по списку юзернеймов.
-    Возвращает список (username, invite_url, error_msg).
+    Разбирает строку воркера. Поддерживает форматы:
+    - '@username' / 'username'
+    - '123456789' / 'ID 123456789' / 'ID: 123456789'
+    - 'Имя / ID: 123456789'
+    Возвращает: (display_name, username, telegram_id, label_for_output).
     """
+    text = raw.strip()
+    id_match = re.search(r"(?:^|\bID\s*:?\s*)(\d{5,15})\b:?", text, flags=re.IGNORECASE)
+    if id_match:
+        tg_id = int(id_match.group(1))
+        prefix = text[: id_match.start()].strip(" /:-….")
+        if prefix:
+            display_name = f"{prefix} / ID: {tg_id}"
+        else:
+            display_name = f"ID {tg_id}"
+        return display_name, None, tg_id, display_name
+
+    if text.startswith("@"):
+        uname = text.lstrip("@").strip()
+        return uname, uname, None, f"@{uname}"
+
+    # Просто имя / юзернейм без @
+    clean_uname = text if re.fullmatch(r"[A-Za-z0-9_]{3,32}", text) else None
+    label = f"@{clean_uname}" if clean_uname else text
+    return text, clean_uname, None, label
+
+
+async def get_or_create_worker_from_input(
+    session, raw_input: str, tag: str = "Марафон"
+) -> Tuple[Worker, str]:
+    """Находит существующего воркера по tg_id/username или создаёт нового."""
     from database.crud import (
         create_worker,
+        get_worker_by_telegram_id,
         get_worker_by_username,
     )
 
+    display_name, username, tg_id, label = parse_worker_input(raw_input)
+
+    worker = None
+    if tg_id is not None:
+        worker = await get_worker_by_telegram_id(session, tg_id)
+    if not worker and username:
+        worker = await get_worker_by_username(session, username)
+
+    if not worker:
+        worker = await create_worker(
+            session,
+            display_name=display_name,
+            username=username,
+            telegram_id=tg_id,
+            tag=tag,
+        )
+    return worker, label
+
+
+async def batch_create_links(
+    bot: Bot,
+    session,
+    entries_list: List[str],
+    tag: str = "Марафон",
+) -> List[tuple[str, str | None, str | None]]:
+    """
+    Массовое создание ссылок по списку воркеров (@username, ID, Имя / ID).
+    Возвращает список (label, invite_url, error_msg).
+    """
     results = []
-    for raw_username in username_list:
-        username = raw_username.strip().lstrip("@")
-        if not username:
+    for raw_entry in entries_list:
+        entry = raw_entry.strip()
+        if not entry:
             continue
 
-        worker = await get_worker_by_username(session, username)
-        if not worker:
-            worker = await create_worker(
-                session,
-                display_name=username,
-                username=username,
-                tag=tag,
-            )
-
+        worker, label = await get_or_create_worker_from_input(session, entry, tag=tag)
         link = await create_link_for_worker(bot, session, worker, tag=tag)
         if link:
-            results.append((f"@{username}", link.invite_url, None))
+            results.append((label, link.invite_url, None))
         else:
-            results.append((f"@{username}", None, "Ошибка создания"))
+            results.append((label, None, "Ошибка создания"))
 
         await asyncio.sleep(0.3)  # Защита от FloodWait
 
@@ -194,12 +241,16 @@ async def process_join(
     admins = await get_admins_with_notifications(session)
     worker = link.worker
 
+    safe_worker_name = html.escape(worker.display_name)
+    safe_sub_user = html.escape(subscriber_username or "нет")
+    safe_sub_name = html.escape(subscriber_full_name or "—")
+
     for admin in admins:
         try:
             text = (
                 f"🎉 <b>Новое вступление!</b>\n\n"
-                f"🔗 <b>{worker.display_name}</b>: +1 (Всего активных: <b>{valid_joins}</b>)\n"
-                f"👤 @{subscriber_username or 'нет'} · {subscriber_full_name or '—'}\n\n"
+                f"🔗 <b>{safe_worker_name}</b>: +1 (Всего активных: <b>{valid_joins}</b>)\n"
+                f"👤 @{safe_sub_user} · {safe_sub_name}\n\n"
                 f"<i>Отключить уведомления можно в «⚙️ Настройки».</i>"
             )
             await bot.send_message(admin.id, text, parse_mode="HTML")
@@ -207,7 +258,7 @@ async def process_join(
             if threshold_reached:
                 await bot.send_message(
                     admin.id,
-                    f"💰 Воркер <b>{worker.display_name}</b> достиг порога "
+                    f"💰 Воркер <b>{safe_worker_name}</b> достиг порога "
                     f"в <b>{settings.payout_threshold}</b> активных подписчиков!",
                     parse_mode="HTML",
                 )

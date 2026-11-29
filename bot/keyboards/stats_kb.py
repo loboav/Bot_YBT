@@ -29,18 +29,19 @@ def links_page_kb(
             )
         )
 
-    # Навигация
-    nav_row = []
-    if current_page > 1:
-        nav_row.append(InlineKeyboardButton(text="◀️", callback_data=f"links_page:{current_page - 1}"))
-    nav_row.append(
+    # Навигация (всегда 3 кнопки по центру)
+    nav_row = [
+        InlineKeyboardButton(text="◀️", callback_data=f"links_page:{current_page - 1}")
+        if current_page > 1
+        else InlineKeyboardButton(text=" ", callback_data="noop"),
         InlineKeyboardButton(
             text=f"{current_page} / {total_pages}",
             callback_data=f"page_info:{current_page}:{total_pages}",
-        )
-    )
-    if current_page < total_pages:
-        nav_row.append(InlineKeyboardButton(text="▶️", callback_data=f"links_page:{current_page + 1}"))
+        ),
+        InlineKeyboardButton(text="▶️", callback_data=f"links_page:{current_page + 1}")
+        if current_page < total_pages
+        else InlineKeyboardButton(text=" ", callback_data="noop"),
+    ]
     builder.row(*nav_row)
 
     builder.row(InlineKeyboardButton(text="◀️ Назад", callback_data="main_menu"))
@@ -60,6 +61,9 @@ def link_detail_kb(link_id: int, back_page: int, is_revoked: bool) -> InlineKeyb
             InlineKeyboardButton(text="🚫 Отозвать ссылку", callback_data=f"revoke_confirm:{link_id}:{back_page}")
         )
     builder.row(
+        InlineKeyboardButton(text="🗑 Удалить ссылку", callback_data=f"delete_confirm:{link_id}:{back_page}")
+    )
+    builder.row(
         InlineKeyboardButton(text="◀️ К списку ссылок", callback_data=f"links_page:{back_page}")
     )
     return builder.as_markup()
@@ -77,6 +81,15 @@ def revoke_confirm_kb(link_id: int, back_page: int) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(text="✅ Да, отозвать", callback_data=f"revoke_do:{link_id}:{back_page}"),
+        InlineKeyboardButton(text="❌ Отмена", callback_data=f"link_detail:{link_id}:{back_page}"),
+    )
+    return builder.as_markup()
+
+
+def delete_confirm_kb(link_id: int, back_page: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="✅ Да, удалить", callback_data=f"delete_do:{link_id}:{back_page}"),
         InlineKeyboardButton(text="❌ Отмена", callback_data=f"link_detail:{link_id}:{back_page}"),
     )
     return builder.as_markup()

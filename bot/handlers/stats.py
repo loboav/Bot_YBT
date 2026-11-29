@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-import io
 import csv
+import html
+import io
 from datetime import datetime, timezone
 
 from aiogram import Router
@@ -14,6 +15,7 @@ from bot.keyboards.stats_kb import (
 )
 from config import settings
 from database.crud import (
+    delete_link_from_db,
     get_active_link_count,
     get_link_by_id,
     get_link_stats,
@@ -35,11 +37,17 @@ async def show_links_page(
     target: Message | CallbackQuery,
     session,
     page: int = 1,
+    answer_callback: bool = True,
 ) -> None:
     links, total = await get_links_paginated(
         session, settings.target_channel_id, page=page, per_page=PAGE_SIZE
     )
     total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    if page > total_pages:
+        page = total_pages
+        links, total = await get_links_paginated(
+            session, settings.target_channel_id, page=page, per_page=PAGE_SIZE
+        )
     active_count = await get_active_link_count(session, settings.target_channel_id)
 
     # Собираем валидные джоины для каждой ссылки
@@ -51,10 +59,10 @@ async def show_links_page(
         link_data.append((link, vj))
 
     text = (
-        f"📋 <b>Мои ссылки</b>\n"
+        f"<blockquote>📋 <b>Мои ссылки</b></blockquote>\n"
         f"Слоты: <b>{active_count}</b> из <b>{settings.max_slots}</b>\n"
         f"Страница <b>{page}</b> из <b>{total_pages}</b>\n\n"
-        f"<i>Нажми на ссылку, чтобы увидеть вступивших:</i>"
+        f"Нажми на ссылку, чтобы увидеть вступивших:"
     )
     kb = links_page_kb(link_data, page, total_pages)
 
@@ -62,7 +70,8 @@ async def show_links_page(
         await target.answer(text, reply_markup=kb, parse_mode="HTML")
     else:
         await target.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
-        await target.answer()
+        if answer_callback:
+            await target.answer()
 
 
 # ============================================================
@@ -85,6 +94,11 @@ async def cb_links_page(call: CallbackQuery, session, role: str, **kwargs):
     await show_links_page(call, session, page=page)
 
 
+@router.callback_query(lambda c: c.data == "noop")
+async def cb_noop(call: CallbackQuery, **kwargs):
+    await call.answer()
+
+
 @router.callback_query(lambda c: c.data and c.data.startswith("page_info:"))
 async def cb_page_info(call: CallbackQuery, **kwargs):
     _, current, total = call.data.split(":")
@@ -94,15 +108,13 @@ async def cb_page_info(call: CallbackQuery, **kwargs):
 # ============================================================
 # Карточка конкретной ссылки
 # ============================================================
-@router.callback_query(lambda c: c.data and c.data.startswith("link_detail:"))
-async def cb_link_detail(call: CallbackQuery, session, role: str, **kwargs):
-    if role != "admin":
-        await call.answer("Нет доступа", show_alert=True)
-        return
-    _, link_id_str, page_str = call.data.split(":")
-    link_id = int(link_id_str)
-    back_page = int(page_str)
-
+async def show_link_detail(
+    call: CallbackQuery,
+    session,
+    link_id: int,
+    back_page: int,
+    answer_callback: bool = True,
+) -> None:
     link = await get_link_by_id(session, link_id)
     if not link:
         await call.answer("Ссылка не найдена", show_alert=True)
@@ -117,10 +129,13 @@ async def cb_link_detail(call: CallbackQuery, session, role: str, **kwargs):
         else f"🔄 {stats['active']} / {threshold}"
     )
 
+    safe_name = html.escape(worker.display_name)
+    safe_user = f"@{html.escape(worker.username)}" if worker.username else "(без username)"
+
     text = (
-        f"🔗 <b>Слот #{link.slot_number} — {worker.display_name}</b>\n"
-        f"{'@' + worker.username if worker.username else '(без username)'}\n\n"
-        f"<code>{link.invite_url}</code>\n\n"
+        f"🔗 <b>Слот #{link.slot_number} — {safe_name}</b>\n"
+        f"{safe_user}\n\n"
+        f"{link.invite_url}\n\n"
         f"📊 <b>Статистика:</b>\n"
         f"  • Всего уникальных: <b>{stats['total']}</b>\n"
         f"  • Активных: <b>{stats['active']}</b>\n"
@@ -132,8 +147,19 @@ async def cb_link_detail(call: CallbackQuery, session, role: str, **kwargs):
         text,
         reply_markup=link_detail_kb(link_id, back_page, link.is_revoked),
         parse_mode="HTML",
+        disable_web_page_preview=True,
     )
-    await call.answer()
+    if answer_callback:
+        await call.answer()
+
+
+@router.callback_query(lambda c: c.data and c.data.startswith("link_detail:"))
+async def cb_link_detail(call: CallbackQuery, session, role: str, **kwargs):
+    if role != "admin":
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    _, link_id_str, page_str = call.data.split(":")
+    await show_link_detail(call, session, int(link_id_str), int(page_str))
 
 
 # ============================================================
@@ -154,11 +180,12 @@ async def cb_link_subs(call: CallbackQuery, session, role: str, **kwargs):
         return
 
     lines = ["👥 <b>Последние вступившие:</b>\n"]
-    for sub in subs:
-        name = f"@{sub.subscriber_username}" if sub.subscriber_username else str(sub.subscriber_tg_id)
+    for idx, sub in enumerate(subs, start=1):
+        full_name = html.escape(sub.subscriber_full_name or str(sub.subscriber_tg_id))
+        uname = f" (@{html.escape(sub.subscriber_username)})" if sub.subscriber_username else ""
         status_icon = "✅" if sub.status == SubscriberStatus.joined else "👋"
-        joined = sub.joined_at.strftime("%d.%m %H:%M")
-        lines.append(f"{status_icon} {name} · {joined}")
+        joined = sub.joined_at.strftime("%d.%m.%Y %H:%M")
+        lines.append(f"{idx}. {status_icon} {full_name}{uname}\n    Вступил: {joined}")
 
     text = "\n".join(lines[:51])  # Hard limit
     await call.message.edit_text(
@@ -208,8 +235,51 @@ async def cb_revoke_do(call: CallbackQuery, session, role: str, **kwargs):
     await safe_revoke_invite_link(call.bot, settings.target_channel_id, link.invite_url)
     await revoke_link(session, link_id)
     await call.answer("✅ Ссылка отозвана", show_alert=True)
-    # Вернуться к карточке
-    await cb_link_detail.__wrapped__(call, session=session, role=role)
+    await show_link_detail(call, session, link_id, int(page_str), answer_callback=False)
+
+
+# ============================================================
+# Удалить ссылку
+# ============================================================
+@router.callback_query(lambda c: c.data and c.data.startswith("delete_confirm:"))
+async def cb_delete_confirm(call: CallbackQuery, session, role: str, **kwargs):
+    if role != "admin":
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    from bot.keyboards.stats_kb import delete_confirm_kb
+    _, link_id_str, page_str = call.data.split(":")
+    link = await get_link_by_id(session, int(link_id_str))
+    if not link:
+        await call.answer("Ссылка не найдена", show_alert=True)
+        return
+    await call.message.edit_text(
+        f"🗑 Удалить слот <b>#{link.slot_number}</b> ({html.escape(link.worker.display_name)})?\n\n"
+        f"Ссылка будет отозвана в Telegram (если ещё активна) и полностью удалена из списка.",
+        reply_markup=delete_confirm_kb(int(link_id_str), int(page_str)),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.callback_query(lambda c: c.data and c.data.startswith("delete_do:"))
+async def cb_delete_do(call: CallbackQuery, session, role: str, **kwargs):
+    if role != "admin":
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    _, link_id_str, page_str = call.data.split(":")
+    link_id = int(link_id_str)
+    link = await get_link_by_id(session, link_id)
+    if not link:
+        await call.answer("Ссылка не найдена", show_alert=True)
+        return
+
+    if not link.is_revoked:
+        from bot.services.link_service import safe_revoke_invite_link
+        await safe_revoke_invite_link(call.bot, settings.target_channel_id, link.invite_url)
+
+    await delete_link_from_db(session, link_id)
+    await call.answer("🗑 Ссылка удалена", show_alert=True)
+    await show_links_page(call, session, page=int(page_str), answer_callback=False)
 
 
 # ============================================================
