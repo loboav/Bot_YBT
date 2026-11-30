@@ -125,3 +125,17 @@ class PayoutCheckpoint(Base):
     )
 
     worker: Mapped[Worker] = relationship("Worker", back_populates="payout_checkpoints")
+
+
+# ---------------------------------------------------------------------------
+# BotSettings — динамические настройки (хранятся в БД, переопределяют .env)
+# ---------------------------------------------------------------------------
+class BotSettings(Base):
+    __tablename__ = "bot_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    key: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    value: Mapped[str] = mapped_column(String(256))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

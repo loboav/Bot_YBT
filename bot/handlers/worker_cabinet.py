@@ -9,6 +9,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from config import settings
 from database.crud import (
     get_link_stats,
+    get_payout_threshold,
     get_worker_links,
     get_worker_valid_joins,
     update_worker_telegram_id,
@@ -27,7 +28,7 @@ def _worker_cabinet_kb():
 async def _build_worker_text(session, worker: Worker) -> str:
     links = await get_worker_links(session, worker.id)
     total_valid = await get_worker_valid_joins(session, worker.id)
-    threshold = settings.payout_threshold
+    threshold = await get_payout_threshold(session)
     missing = max(0, threshold - total_valid)
 
     text_parts = [

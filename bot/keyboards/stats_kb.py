@@ -48,7 +48,12 @@ def links_page_kb(
     return builder.as_markup()
 
 
-def link_detail_kb(link_id: int, back_page: int, is_revoked: bool) -> InlineKeyboardMarkup:
+def link_detail_kb(
+    link_id: int,
+    back_page: int,
+    is_revoked: bool,
+    threshold_reached: bool = False,
+) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(text="👥 Список вступивших", callback_data=f"link_subs:{link_id}:{back_page}")
@@ -59,6 +64,15 @@ def link_detail_kb(link_id: int, back_page: int, is_revoked: bool) -> InlineKeyb
     if not is_revoked:
         builder.row(
             InlineKeyboardButton(text="🚫 Отозвать ссылку", callback_data=f"revoke_confirm:{link_id}:{back_page}")
+        )
+    # Перевыпустить ссылку (всегда, в т.ч. если отозвана)
+    builder.row(
+        InlineKeyboardButton(text="♻️ Перевыпустить ссылку", callback_data=f"reissue_confirm:{link_id}:{back_page}")
+    )
+    # Отметить выплату — только если порог достигнут
+    if threshold_reached:
+        builder.row(
+            InlineKeyboardButton(text="💰 Отметить выплату", callback_data=f"mark_paid:{link_id}:{back_page}")
         )
     builder.row(
         InlineKeyboardButton(text="🗑 Удалить ссылку", callback_data=f"delete_confirm:{link_id}:{back_page}")
@@ -81,6 +95,15 @@ def revoke_confirm_kb(link_id: int, back_page: int) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(text="✅ Да, отозвать", callback_data=f"revoke_do:{link_id}:{back_page}"),
+        InlineKeyboardButton(text="❌ Отмена", callback_data=f"link_detail:{link_id}:{back_page}"),
+    )
+    return builder.as_markup()
+
+
+def reissue_confirm_kb(link_id: int, back_page: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="✅ Да, перевыпустить", callback_data=f"reissue_do:{link_id}:{back_page}"),
         InlineKeyboardButton(text="❌ Отмена", callback_data=f"link_detail:{link_id}:{back_page}"),
     )
     return builder.as_markup()

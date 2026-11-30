@@ -14,9 +14,12 @@ from database.crud import (
     get_active_link_count,
     get_admins_with_notifications,
     get_link_by_url,
+    get_max_slots,
     get_next_slot_number,
+    get_payout_threshold,
     get_worker_valid_joins,
     has_subscriber_joined_before,
+    is_already_joined_this_link,
     record_join,
     revoke_link,
     save_invite_link,
@@ -37,6 +40,8 @@ async def safe_create_invite_link(
     creates_join_request: bool = False,
 ) -> str | None:
     """Создаёт пригласительную ссылку. Возвращает URL или None при ошибке."""
+    # FIX #2: Telegram API принимает name не длиннее 32 символов
+    name = name[:32]
     try:
         link = await bot.create_chat_invite_link(
             chat_id=channel_id,
@@ -82,8 +87,9 @@ async def create_link_for_worker(
     3. Сохраняет в БД.
     """
     active_count = await get_active_link_count(session, settings.target_channel_id)
-    if active_count >= settings.max_slots:
-        logger.warning("Достигнут лимит слотов (%s)", settings.max_slots)
+    max_slots = await get_max_slots(session)
+    if active_count >= max_slots:
+        logger.warning("Достигнут лимит слотов (%s)", max_slots)
         return None
 
     slot_number = await get_next_slot_number(session)
@@ -108,6 +114,45 @@ async def create_link_for_worker(
         invite_name=invite_name,
     )
     return link
+
+
+async def reissue_link_for_worker(
+    bot: Bot,
+    session,
+    old_link: InviteLink,
+) -> InviteLink | None:
+    """
+    Перевыпускает ссылку:
+    1. Отзывает старую ссылку в Telegram.
+    2. Помечает старую запись в БД как revoked.
+    3. Создаёт новую Telegram-ссылку.
+    4. Сохраняет новую запись в БД (новый slot_number, т.к. старый уникален).
+    """
+    # Отзываем старую
+    if not old_link.is_revoked:
+        await safe_revoke_invite_link(bot, settings.target_channel_id, old_link.invite_url)
+    await revoke_link(session, old_link.id)
+
+    # Новый slot_number (старый остаётся у отозванной записи для истории)
+    worker = old_link.worker
+    new_slot_number = await get_next_slot_number(session)
+    invite_name = f"slot_{new_slot_number}_{worker.display_name[:20]}"
+
+    invite_url = await safe_create_invite_link(
+        bot, settings.target_channel_id, name=invite_name
+    )
+    if not invite_url:
+        return None
+
+    new_link = await save_invite_link(
+        session,
+        slot_number=new_slot_number,
+        worker_id=worker.id,
+        channel_id=settings.target_channel_id,
+        invite_url=invite_url,
+        invite_name=invite_name,
+    )
+    return new_link
 
 
 def parse_worker_input(raw: str) -> Tuple[str, Optional[str], Optional[int], str]:
@@ -213,7 +258,17 @@ async def process_join(
         logger.warning("Неизвестная ссылка: %s", invite_url)
         return
 
-    # Антифрод: был ли уже в канале
+    # FIX #4: идемпотентность — не дублируем запись для одного человека по одной ссылке
+    already_on_link = await is_already_joined_this_link(session, subscriber_tg_id, link.id)
+    if already_on_link:
+        logger.info(
+            "Дубль join event tg_id=%s link_id=%s, пропускаем",
+            subscriber_tg_id,
+            link.id,
+        )
+        return
+
+    # Антифрод: был ли уже в канале через другую ссылку
     already_joined = await has_subscriber_joined_before(
         session, subscriber_tg_id, link.channel_id
     )
@@ -256,10 +311,11 @@ async def process_join(
             await bot.send_message(admin.id, text, parse_mode="HTML")
 
             if threshold_reached:
+                threshold = await get_payout_threshold(session)
                 await bot.send_message(
                     admin.id,
                     f"💰 Воркер <b>{safe_worker_name}</b> достиг порога "
-                    f"в <b>{settings.payout_threshold}</b> активных подписчиков!",
+                    f"в <b>{threshold}</b> активных подписчиков!",
                     parse_mode="HTML",
                 )
         except Exception as exc:

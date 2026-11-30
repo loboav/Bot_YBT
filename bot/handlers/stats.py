@@ -9,8 +9,10 @@ from aiogram import Router
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
 from bot.keyboards.stats_kb import (
+    delete_confirm_kb,
     link_detail_kb,
     links_page_kb,
+    reissue_confirm_kb,
     subscribers_list_kb,
 )
 from config import settings
@@ -20,7 +22,11 @@ from database.crud import (
     get_link_by_id,
     get_link_stats,
     get_link_subscribers_list,
+    get_link_valid_joins,
     get_links_paginated,
+    get_max_slots,
+    get_payout_threshold,
+    mark_checkpoint_paid,
     revoke_link,
 )
 from database.models import SubscriberStatus
@@ -50,17 +56,15 @@ async def show_links_page(
         )
     active_count = await get_active_link_count(session, settings.target_channel_id)
 
-    # Собираем валидные джоины для каждой ссылки
-    from database.crud import get_link_valid_joins
-
     link_data = []
     for link in links:
         vj = await get_link_valid_joins(session, link.id)
         link_data.append((link, vj))
 
+    max_slots = await get_max_slots(session)
     text = (
         f"<blockquote>📋 <b>Мои ссылки</b></blockquote>\n"
-        f"Слоты: <b>{active_count}</b> из <b>{settings.max_slots}</b>\n"
+        f"Слоты: <b>{active_count}</b> из <b>{max_slots}</b>\n"
         f"Страница <b>{page}</b> из <b>{total_pages}</b>\n\n"
         f"Нажми на ссылку, чтобы увидеть вступивших:"
     )
@@ -122,10 +126,11 @@ async def show_link_detail(
 
     stats = await get_link_stats(session, link_id)
     worker = link.worker
-    threshold = settings.payout_threshold
+    threshold = await get_payout_threshold(session)
+    threshold_reached = stats["active"] >= threshold
     progress_text = (
         f"✅ Цель выполнена ({stats['active']}/{threshold})"
-        if stats["active"] >= threshold
+        if threshold_reached
         else f"🔄 {stats['active']} / {threshold}"
     )
 
@@ -145,7 +150,9 @@ async def show_link_detail(
     )
     await call.message.edit_text(
         text,
-        reply_markup=link_detail_kb(link_id, back_page, link.is_revoked),
+        reply_markup=link_detail_kb(
+            link_id, back_page, link.is_revoked, threshold_reached=threshold_reached
+        ),
         parse_mode="HTML",
         disable_web_page_preview=True,
     )
@@ -239,6 +246,77 @@ async def cb_revoke_do(call: CallbackQuery, session, role: str, **kwargs):
 
 
 # ============================================================
+# Перевыпустить ссылку
+# ============================================================
+@router.callback_query(lambda c: c.data and c.data.startswith("reissue_confirm:"))
+async def cb_reissue_confirm(call: CallbackQuery, session, role: str, **kwargs):
+    if role != "admin":
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    _, link_id_str, page_str = call.data.split(":")
+    link = await get_link_by_id(session, int(link_id_str))
+    if not link:
+        await call.answer("Ссылка не найдена", show_alert=True)
+        return
+    await call.message.edit_text(
+        f"♻️ Перевыпустить ссылку для слота <b>#{link.slot_number}</b>?\n\n"
+        f"Старая ссылка будет отозвана, создана новая.\n"
+        f"<b>Статистика вступлений сохранится.</b>",
+        reply_markup=reissue_confirm_kb(int(link_id_str), int(page_str)),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.callback_query(lambda c: c.data and c.data.startswith("reissue_do:"))
+async def cb_reissue_do(call: CallbackQuery, session, role: str, **kwargs):
+    if role != "admin":
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    _, link_id_str, page_str = call.data.split(":")
+    link_id = int(link_id_str)
+    link = await get_link_by_id(session, link_id)
+    if not link:
+        await call.answer("Ссылка не найдена", show_alert=True)
+        return
+
+    from bot.services.link_service import reissue_link_for_worker
+    new_link = await reissue_link_for_worker(call.bot, session, link)
+    if not new_link:
+        await call.answer("❌ Не удалось создать ссылку через Telegram API", show_alert=True)
+        return
+
+    await call.answer("♻️ Ссылка перевыпущена!", show_alert=True)
+    # Показываем карточку новой ссылки
+    await show_link_detail(call, session, new_link.id, int(page_str), answer_callback=False)
+
+
+# ============================================================
+# Отметить выплату
+# ============================================================
+@router.callback_query(lambda c: c.data and c.data.startswith("mark_paid:"))
+async def cb_mark_paid(call: CallbackQuery, session, role: str, **kwargs):
+    if role != "admin":
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    _, link_id_str, page_str = call.data.split(":")
+    link = await get_link_by_id(session, int(link_id_str))
+    if not link:
+        await call.answer("Ссылка не найдена", show_alert=True)
+        return
+
+    cp = await mark_checkpoint_paid(session, link.worker_id)
+    if cp:
+        await call.answer(
+            f"💰 Выплата отмечена для {link.worker.display_name}! Новый цикл начат.",
+            show_alert=True,
+        )
+    else:
+        await call.answer("⚠️ Нет активного чекпоинта для выплаты", show_alert=True)
+    await show_link_detail(call, session, int(link_id_str), int(page_str), answer_callback=False)
+
+
+# ============================================================
 # Удалить ссылку
 # ============================================================
 @router.callback_query(lambda c: c.data and c.data.startswith("delete_confirm:"))
@@ -246,7 +324,6 @@ async def cb_delete_confirm(call: CallbackQuery, session, role: str, **kwargs):
     if role != "admin":
         await call.answer("Нет доступа", show_alert=True)
         return
-    from bot.keyboards.stats_kb import delete_confirm_kb
     _, link_id_str, page_str = call.data.split(":")
     link = await get_link_by_id(session, int(link_id_str))
     if not link:
@@ -283,7 +360,7 @@ async def cb_delete_do(call: CallbackQuery, session, role: str, **kwargs):
 
 
 # ============================================================
-# Экспорт CSV
+# Экспорт CSV (одна ссылка)
 # ============================================================
 @router.callback_query(lambda c: c.data and c.data.startswith("export_csv:"))
 async def cb_export_csv(call: CallbackQuery, session, role: str, **kwargs):
