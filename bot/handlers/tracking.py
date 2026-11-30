@@ -52,6 +52,7 @@ async def on_chat_member_updated(event: ChatMemberUpdated, session, **kwargs):
             subscriber_username=user.username,
             subscriber_full_name=user.full_name,
             invite_url=invite_link.invite_link,
+            is_premium=bool(getattr(user, "is_premium", False)),
         )
         return
 
@@ -112,6 +113,7 @@ async def on_chat_join_request(event: ChatJoinRequest, session, **kwargs):
         subscriber_username=user.username,
         subscriber_full_name=user.full_name,
         invite_url=invite_link.invite_link,
+        is_premium=bool(getattr(user, "is_premium", False)),
     )
     logger.info(
         "join_request апрувлен и атрибутирован: tg_id=%s, link=%s",

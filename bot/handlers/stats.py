@@ -189,16 +189,45 @@ async def cb_link_subs(call: CallbackQuery, session, role: str, **kwargs):
     lines = ["👥 <b>Последние вступившие:</b>\n"]
     for idx, sub in enumerate(subs, start=1):
         full_name = html.escape(sub.subscriber_full_name or str(sub.subscriber_tg_id))
+        profile_link = f'<a href="tg://user?id={sub.subscriber_tg_id}">{full_name}</a>'
         uname = f" (@{html.escape(sub.subscriber_username)})" if sub.subscriber_username else ""
         status_icon = "✅" if sub.status == SubscriberStatus.joined else "👋"
         joined = sub.joined_at.strftime("%d.%m.%Y %H:%M")
-        lines.append(f"{idx}. {status_icon} {full_name}{uname}\n    Вступил: {joined}")
 
-    text = "\n".join(lines[:51])  # Hard limit
+        flags = []
+        if not sub.is_unique_global:
+            flags.append("🔁 повтор")
+        if sub.subscriber_tg_id >= 7_000_000_000 and not sub.subscriber_username:
+            flags.append("⚠️ свежий ID без @")
+
+        leave_info = ""
+        if sub.status == SubscriberStatus.left and sub.left_at:
+            j_dt = sub.joined_at.replace(tzinfo=timezone.utc) if sub.joined_at.tzinfo is None else sub.joined_at
+            l_dt = sub.left_at.replace(tzinfo=timezone.utc) if sub.left_at.tzinfo is None else sub.left_at
+            mins = max(0, int((l_dt - j_dt).total_seconds() // 60))
+            if mins < 60:
+                leave_info = f" · вышел через {mins} мин."
+            elif mins < 1440:
+                leave_info = f" · вышел через {mins // 60} ч."
+            else:
+                leave_info = f" · вышел через {mins // 1440} дн."
+
+        flag_str = f" · {' | '.join(flags)}" if flags else ""
+        entry = (
+            f"{idx}. {status_icon} {profile_link}{uname} · <code>{sub.subscriber_tg_id}</code>\n"
+            f"    Вступил: {joined}{leave_info}{flag_str}"
+        )
+        if sum(len(x) + 1 for x in lines) + len(entry) > 3900:
+            lines.append("\n<i>…показаны не все (лимит сообщения). Для полного списка нажми «Экспорт CSV».</i>")
+            break
+        lines.append(entry)
+
+    text = "\n".join(lines)
     await call.message.edit_text(
         text,
         reply_markup=subscribers_list_kb(link_id, back_page),
         parse_mode="HTML",
+        disable_web_page_preview=True,
     )
     await call.answer()
 

@@ -251,6 +251,7 @@ async def process_join(
     subscriber_username: str | None,
     subscriber_full_name: str | None,
     invite_url: str,
+    is_premium: bool = False,
 ) -> None:
     """Обрабатывает событие вступления по ссылке."""
     link = await get_link_by_url(session, invite_url)
@@ -297,18 +298,38 @@ async def process_join(
     worker = link.worker
 
     safe_worker_name = html.escape(worker.display_name)
-    safe_sub_user = html.escape(subscriber_username or "нет")
+    safe_sub_user = f"@{html.escape(subscriber_username)}" if subscriber_username else "@нет"
     safe_sub_name = html.escape(subscriber_full_name or "—")
+    profile_link = f'<a href="tg://user?id={subscriber_tg_id}">{safe_sub_name}</a>'
+
+    # Проверка профиля (аватарка + Premium + свежий ID)
+    has_photo = True
+    try:
+        photos = await bot.get_user_profile_photos(subscriber_tg_id, limit=1)
+        has_photo = bool(getattr(photos, "total_count", 0))
+    except Exception:
+        pass
+
+    profile_flags = []
+    if is_premium:
+        profile_flags.append("✨ Premium")
+    if not has_photo:
+        profile_flags.append("⚠️ без фото")
+    if not subscriber_username:
+        profile_flags.append("⚠️ без @")
+    if subscriber_tg_id >= 7_000_000_000:
+        profile_flags.append("🆕 свежий ID")
+    flags_line = f"\n🔎 Профиль: {' · '.join(profile_flags)}" if profile_flags else ""
 
     for admin in admins:
         try:
             text = (
                 f"🎉 <b>Новое вступление!</b>\n\n"
                 f"🔗 <b>{safe_worker_name}</b>: +1 (Всего активных: <b>{valid_joins}</b>)\n"
-                f"👤 @{safe_sub_user} · {safe_sub_name}\n\n"
+                f"👤 {safe_sub_user} · {profile_link} (<code>{subscriber_tg_id}</code>){flags_line}\n\n"
                 f"<i>Отключить уведомления можно в «⚙️ Настройки».</i>"
             )
-            await bot.send_message(admin.id, text, parse_mode="HTML")
+            await bot.send_message(admin.id, text, parse_mode="HTML", disable_web_page_preview=True)
 
             if threshold_reached:
                 threshold = await get_payout_threshold(session)
